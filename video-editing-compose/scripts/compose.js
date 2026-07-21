@@ -253,6 +253,7 @@ function nearestDistanceMs(value, markers) {
 function editScorePenalty(flag) {
   return {
     AUDIO_TEXTURE_REVIEW: 8,
+    AUTO_TRIM_LOW_CONFIDENCE_REVIEW: 10,
     BEAT_ALIGNMENT_REVIEW: 5,
     LONG_SHOT_REVIEW: 4,
     PLACEHOLDER_REVIEW: 15,
@@ -318,6 +319,10 @@ function buildEditPlan(timeline) {
     if (titleRepeatsSubtitle) reviewFlags.push("TITLE_SUBTITLE_REPETITION_REVIEW");
     if (shot.missing?.length) reviewFlags.push("PLACEHOLDER_REVIEW");
     if (sourceAnalysis?.narration_expected && sourceAnalysis.audio?.signal_present === false) reviewFlags.push("NARRATION_SIGNAL_REVIEW");
+    const autoTrim = sourceAnalysis?.visual?.auto_trim || null;
+    if (autoTrim?.requested && ((autoTrim.applied && (autoTrim.confidence ?? 0) < 0.55) || ["no_candidate_with_samples", "visual_analysis_failed"].includes(autoTrim.reason))) {
+      reviewFlags.push("AUTO_TRIM_LOW_CONFIDENCE_REVIEW");
+    }
     if (roughCutShot?.keep === false) reviewFlags.push("ROUGH_CUT_DROP_REVIEW");
     if ((roughCutDriftMs !== null && Math.abs(roughCutDriftMs) > 500) || (roughCutDurationDeltaMs !== null && Math.abs(roughCutDurationDeltaMs) > 500)) {
       reviewFlags.push("ROUGH_CUT_TIMING_DRIFT_REVIEW");
@@ -377,6 +382,7 @@ function buildEditPlan(timeline) {
         source: shot.visual_asset,
         source_in_ms: shot.visual_in_ms || 0,
         source_out_ms: shot.visual_out_ms ?? null,
+        auto_trim: autoTrim,
         expected_hold: reviewFlags.includes("VISUAL_HOLD_REVIEW"),
       },
       transition_decision: segment ? {

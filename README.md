@@ -5,8 +5,8 @@
 ## 主要能力
 
 - 按时间轴合并镜头、配音、字幕、BGM 与音效
-- 分析素材运动强度、内部切点、音频信号、静音和字幕密度
-- 支持长素材 `visual_in` / `visual_out` 精确取段
+- 分析素材曝光、对比度、稳定性、运动强度、内部切点、音频信号、静音和字幕密度
+- 支持长素材 `visual_in` / `visual_out` 精确取段，以及可复核的自动候选选段
 - 生成中文神经配音，并在失败时安全保留原音频
 - 统一画面比例、色彩参数、字幕、标题与转场风格
 - 输出 MP4、WebM、MOV、GIF 或 PNG 序列
@@ -86,13 +86,29 @@ node "$skill\scripts\hyperframes.js" render --root $project --quality high --req
 
 默认使用严格模式。只有上游明确允许占位素材时才使用 `--mode lenient`。已有 Studio 手工修改时不要直接使用 `--force`；使用 `--skip-compose` 渲染现有工程，或先取得覆盖许可。
 
+## 自动选段
+
+对尚未确定入出点的长视频，可以在镜头中显式启用自动候选搜索：
+
+```json
+{
+  "visual_asset": "input/visual/long_source.mp4",
+  "auto_trim": true,
+  "auto_trim_strategy": "balanced",
+  "auto_trim_search_in": 10,
+  "auto_trim_search_out": 80
+}
+```
+
+`balanced` 偏向中等运动，`action` 偏向动作画面，`stable` 偏向稳定镜头。分析器按曝光、对比度、运动匹配、亮度稳定性、采样覆盖率和内部切点对窗口评分，将前三候选及置信度写入报告，并把最高分区间用于时间轴。显式填写 `visual_in` 或 `visual_out` 时，手工范围始终优先。低于 `0.55` 的自动选择必须人工复核，不能通过成熟交付门禁。
+
 ## 核心报告
 
 一次完整运行会在项目的 `output/` 下生成：
 
 | 文件 | 用途 |
 | --- | --- |
-| `report/media_analysis.json` | 素材运动、切点、音频与节奏分析 |
+| `report/media_analysis.json` | 素材画质、运动、切点、自动选段、音频与节奏分析 |
 | `project/edit_timeline.json` | 最终渲染时间轴 |
 | `project/edit_plan.json` | 编辑决策、问题列表、成熟度与评分 |
 | `report/narration_report.json` | 配音引擎、声音参数和媒体探测结果 |
@@ -107,15 +123,15 @@ node "$skill\scripts\hyperframes.js" render --root $project --quality high --req
 node --test .\video-editing-compose\tests\*.test.js
 ```
 
-发布前验证结果：48 项通过，0 项失败，1 项真实 HyperFrames 多格式集成测试默认跳过。启用完整集成测试：
+默认测试结果：55 项通过，0 项失败，1 项真实 HyperFrames 多格式集成测试按设计跳过。启用完整集成测试：
 
 ```powershell
 $env:RUN_VIDEO_INTEGRATION = "1"
 node --test .\video-editing-compose\tests\integration.test.js
 ```
 
-集成测试需要 Node.js 22、FFmpeg、ffprobe、HyperFrames 运行依赖和可用的本地预览端口。
+本次发布已启用完整集成套件并通过全部 56 项。集成测试需要 Node.js 22、FFmpeg、ffprobe、HyperFrames 运行依赖和可用的本地预览端口。
 
 ## 当前边界
 
-当前版本擅长可靠合成、可编辑工程、音频混合和交付质检，但还不能代替人工完成画面语义判断。自动选择最佳入点和出点、音乐节拍与乐句对齐、逐镜头颜色匹配、ASR 配音复核，以及多候选素材排序仍属于后续能力。
+当前版本擅长可靠合成、基于视觉质量的候选选段、可编辑工程、音频混合和交付质检，但还不能代替人工完成画面语义判断。旁白与画面的语义匹配、音乐节拍与乐句对齐、逐镜头颜色匹配、ASR 配音复核，以及跨文件的候选素材排序仍属于后续能力。

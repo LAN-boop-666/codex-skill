@@ -36,6 +36,14 @@ Run ffprobe on the named file. Replace corrupt or zero-duration media. A still i
 
 Keep `visual_in` at or after zero and `visual_out` after it but within the probed video duration. Do not set trim points on still images. When a bounded range is shorter than the shot, use freeze rather than loop or extend `visual_out`.
 
+### `INVALID_AUTO_TRIM` or `INVALID_AUTO_TRIM_RANGE`
+
+Use a boolean `auto_trim`, choose only `balanced`, `action`, or `stable`, and keep the optional search range inside the probed video duration. Remove explicit `visual_in` and `visual_out` when automatic selection should run; explicit trim points intentionally take precedence.
+
+### `AUTO_TRIM_LOW_CONFIDENCE_REVIEW`
+
+Inspect the ranked candidates under `shots[].visual.auto_trim` in `output/report/media_analysis.json`. Choose a candidate manually with `visual_in` and `visual_out`, narrow the search range, or change the strategy. Do not clear the review flag without watching the selected range in context.
+
 ### Neural narration is unavailable
 
 Install `edge-tts` in the selected Python environment or point `VIDEO_EDITING_EDGE_TTS_PYTHONPATH` at a local target installation. Run `narrate.js --engine edge` when a neural voice is mandatory. The default `auto` mode may use `Microsoft Huihui Desktop` on Windows and returns `NEURAL_TTS_UNAVAILABLE` so that downgrade is visible.

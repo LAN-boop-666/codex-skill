@@ -11,6 +11,7 @@ const AUDIO_EXTENSIONS = [".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg"];
 const VISUAL_EXTENSIONS = [".mp4", ".mov", ".mkv", ".webm", ".png", ".jpg", ".jpeg", ".webp"];
 const IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".webp"]);
 const TRANSITIONS = new Set(["cut", "fade", "slide", "zoom"]);
+const AUTO_TRIM_STRATEGIES = new Set(["balanced", "action", "stable"]);
 const DEFAULT_STYLE = {
   visual: { brightness: 0, contrast: 1, saturation: 1, gamma: 1, sharpness: 0, style_id: null, enforce_style_id: false },
   subtitle: { enabled: true, use_narration: true, font_family: "Microsoft YaHei, Noto Sans CJK SC, sans-serif", font_size_ratio: 0.045, font_weight: 700, color: "#FFFFFF", background: "rgba(0,0,0,0.42)", bottom_ratio: 0.07, max_width_ratio: 0.88 },
@@ -562,10 +563,17 @@ async function validateProject(options) {
     const endTime = parseNumber(raw.end_time, null);
     const visualInInput = parseInputNumber(raw.visual_in, 0);
     const visualOutInput = parseInputNumber(raw.visual_out, null);
+    const autoTrimSearchInInput = parseInputNumber(raw.auto_trim_search_in, 0);
+    const autoTrimSearchOutInput = parseInputNumber(raw.auto_trim_search_out, null);
     const overlayStartInput = parseInputNumber(raw.overlay_start, 0);
     const overlayDurationInput = parseInputNumber(raw.overlay_duration, Math.min(Number.isFinite(duration) ? duration : 2.2, 2.2));
     const visualIn = visualInInput.value;
     const visualOut = visualOutInput.value;
+    const autoTrimRequested = raw.auto_trim === true;
+    const autoTrimStrategy = typeof raw.auto_trim_strategy === "string" ? raw.auto_trim_strategy.trim().toLowerCase() : "balanced";
+    const autoTrimSearchIn = autoTrimSearchInInput.value;
+    const autoTrimSearchOut = autoTrimSearchOutInput.value;
+    const visualTrimExplicit = visualInInput.supplied || visualOutInput.supplied;
     const overlayTitle = typeof raw.overlay_title === "string" ? raw.overlay_title.trim() : "";
     const overlayKicker = typeof raw.overlay_kicker === "string" ? raw.overlay_kicker.trim() : "";
     const overlayStart = overlayStartInput.value;
@@ -573,6 +581,18 @@ async function validateProject(options) {
     if (!visualInInput.valid || visualIn < 0) report.errors.push(makeIssue("INVALID_VISUAL_TRIM", "visual_in must be zero or a positive number", shotId, raw.visual_in));
     if (!visualOutInput.valid || (visualOut !== null && visualOut <= visualIn)) {
       report.errors.push(makeIssue("INVALID_VISUAL_TRIM", "visual_out must be greater than visual_in", shotId, { visual_in: raw.visual_in, visual_out: raw.visual_out }));
+    }
+    if (raw.auto_trim !== undefined && typeof raw.auto_trim !== "boolean") {
+      report.errors.push(makeIssue("INVALID_AUTO_TRIM", "auto_trim must be true or false", shotId, raw.auto_trim));
+    }
+    if (!AUTO_TRIM_STRATEGIES.has(autoTrimStrategy)) {
+      report.errors.push(makeIssue("INVALID_AUTO_TRIM", "auto_trim_strategy must be balanced, action, or stable", shotId, raw.auto_trim_strategy));
+    }
+    if (!autoTrimSearchInInput.valid || autoTrimSearchIn < 0 || !autoTrimSearchOutInput.valid || (autoTrimSearchOut !== null && autoTrimSearchOut <= autoTrimSearchIn)) {
+      report.errors.push(makeIssue("INVALID_AUTO_TRIM_RANGE", "auto_trim_search_out must be after a non-negative auto_trim_search_in", shotId, { auto_trim_search_in: raw.auto_trim_search_in, auto_trim_search_out: raw.auto_trim_search_out }));
+    }
+    if (autoTrimRequested && visualTrimExplicit) {
+      report.warnings.push(makeIssue("AUTO_TRIM_SKIPPED_MANUAL_RANGE", "Explicit visual_in or visual_out takes precedence over auto_trim", shotId));
     }
     if (!overlayStartInput.valid || !overlayDurationInput.valid || overlayStart < 0 || overlayDuration <= 0) {
       report.errors.push(makeIssue("INVALID_OVERLAY_TIMING", "overlay_start must be non-negative and overlay_duration must be positive", shotId));
@@ -636,6 +656,13 @@ async function validateProject(options) {
       visual_absolute: visualAsset?.absolute || null,
       visual_in_ms: Number.isFinite(visualIn) ? Math.round(Math.max(0, visualIn) * 1000) : 0,
       visual_out_ms: Number.isFinite(visualOut) ? Math.round(visualOut * 1000) : null,
+      visual_trim_explicit: visualTrimExplicit,
+      auto_trim_requested: autoTrimRequested,
+      auto_trim_enabled: autoTrimRequested && !visualTrimExplicit,
+      auto_trim_strategy: AUTO_TRIM_STRATEGIES.has(autoTrimStrategy) ? autoTrimStrategy : "balanced",
+      auto_trim_search_in_ms: Number.isFinite(autoTrimSearchIn) ? Math.round(Math.max(0, autoTrimSearchIn) * 1000) : 0,
+      auto_trim_search_out_ms: Number.isFinite(autoTrimSearchOut) ? Math.round(autoTrimSearchOut * 1000) : null,
+      auto_trim_result: null,
       visual_fit: raw.visual_fit === "contain" ? "contain" : "cover",
       loopable: raw.loopable === true,
       transition,
@@ -674,6 +701,9 @@ async function validateProject(options) {
         }
         if (shot.visual_probe && IMAGE_EXTENSIONS.has(extension) && (shot.visual_in_ms > 0 || shot.visual_out_ms !== null)) {
           report.errors.push(makeIssue("INVALID_VISUAL_TRIM", "visual_in and visual_out are only valid for video assets", shot.shot_id));
+        } else if (shot.visual_probe && IMAGE_EXTENSIONS.has(extension) && shot.auto_trim_enabled) {
+          shot.auto_trim_enabled = false;
+          report.warnings.push(makeIssue("AUTO_TRIM_SKIPPED_STILL_IMAGE", "auto_trim applies only to video assets", shot.shot_id));
         } else if (shot.visual_probe?.duration_s) {
           const sourceDurationMs = Math.round(shot.visual_probe.duration_s * 1000);
           if (shot.visual_in_ms >= sourceDurationMs) {
@@ -683,6 +713,16 @@ async function validateProject(options) {
             report.errors.push(makeIssue("INVALID_VISUAL_TRIM", "visual_out exceeds the source video duration", shot.shot_id, { visual_out_ms: shot.visual_out_ms, source_duration_ms: sourceDurationMs }));
           } else if (shot.visual_out_ms !== null && shot.visual_out_ms > sourceDurationMs) {
             shot.visual_out_ms = sourceDurationMs;
+          }
+          if (shot.auto_trim_enabled) {
+            if (shot.auto_trim_search_in_ms >= sourceDurationMs) {
+              report.errors.push(makeIssue("INVALID_AUTO_TRIM_RANGE", "auto_trim_search_in must be before the end of the source video", shot.shot_id, { search_in_ms: shot.auto_trim_search_in_ms, source_duration_ms: sourceDurationMs }));
+            }
+            if (shot.auto_trim_search_out_ms !== null && shot.auto_trim_search_out_ms > sourceDurationMs + 100) {
+              report.errors.push(makeIssue("INVALID_AUTO_TRIM_RANGE", "auto_trim_search_out exceeds the source video duration", shot.shot_id, { search_out_ms: shot.auto_trim_search_out_ms, source_duration_ms: sourceDurationMs }));
+            } else if (shot.auto_trim_search_out_ms !== null && shot.auto_trim_search_out_ms > sourceDurationMs) {
+              shot.auto_trim_search_out_ms = sourceDurationMs;
+            }
           }
         }
       }
@@ -828,6 +868,7 @@ async function main() {
 if (require.main === module) main();
 
 module.exports = {
+  AUTO_TRIM_STRATEGIES,
   AUDIO_EXTENSIONS,
   IMAGE_EXTENSIONS,
   SCHEMA_VERSION,

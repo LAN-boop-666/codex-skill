@@ -126,6 +126,37 @@ test("media analysis drives edit-plan actions and maturity flags", () => {
   assert.equal(plan.maturity_level, "draft");
 });
 
+test("edit plan exposes automatic trim candidates and gates low confidence", () => {
+  const timeline = compileTimeline(report([shot("shot_001", 1, 2000)]));
+  const autoTrim = {
+    requested: true,
+    applied: true,
+    strategy: "balanced",
+    selected_in_ms: 3500,
+    selected_out_ms: 6000,
+    confidence: 0.48,
+    candidates: [{ rank: 1, start_ms: 3500, end_ms: 6000, score: 0.48 }],
+  };
+  timeline.source_shots[0].visual_in_ms = 3500;
+  timeline.source_shots[0].visual_out_ms = 6000;
+  timeline.media_analysis = {
+    shots: [{
+      shot_id: "shot_001",
+      narration_expected: true,
+      recommended_duration_ms: 2000,
+      subtitle_characters: 4,
+      subtitle_characters_per_second: 2,
+      visual: { motion_band: "low", motion_score: 0.01, scene_changes_ms: [], auto_trim: autoTrim },
+      audio: { signal_present: true },
+    }],
+    editorial_actions: [],
+  };
+  const plan = buildEditPlan(timeline);
+  assert.deepEqual(plan.shot_decisions[0].visual_decision.auto_trim, autoTrim);
+  assert.ok(plan.shot_decisions[0].review_flags.includes("AUTO_TRIM_LOW_CONFIDENCE_REVIEW"));
+  assert.equal(plan.status, "review");
+});
+
 test("rough cut null and empty timing values remain unset", () => {
   const roughCut = normalizeRoughCut({
     beat_markers: [null, "", "  ", false, 1.25],
@@ -213,6 +244,45 @@ test("static validation loads optional rough cut reference", async () => {
     assert.equal(validation.rough_cut.profile.beat_markers_ms[1], 1500);
     const plan = buildEditPlan(compileTimeline(validation));
     assert.equal(plan.shot_decisions[0].rough_cut_decision.note, "opening lock");
+  } finally {
+    await fsp.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("auto trim inputs are strict and explicit source ranges take precedence", async () => {
+  const root = await fsp.mkdtemp(path.join(os.tmpdir(), "video-compose-auto-trim-"));
+  try {
+    await Promise.all([
+      fsp.mkdir(path.join(root, "input", "audio"), { recursive: true }),
+      fsp.mkdir(path.join(root, "input", "visual"), { recursive: true }),
+      fsp.mkdir(path.join(root, "input", "shots"), { recursive: true }),
+    ]);
+    await Promise.all([
+      fsp.writeFile(path.join(root, "input", "audio", "shot_001.mp3"), ""),
+      fsp.writeFile(path.join(root, "input", "visual", "shot_001.mp4"), ""),
+    ]);
+    const shotListPath = path.join(root, "input", "shots", "shot_list.json");
+    const baseShot = { shot_id: "shot_001", order: 1, duration: 3, audio_clip: "input/audio/shot_001.mp3", visual_asset: "input/visual/shot_001.mp4" };
+    await fsp.writeFile(shotListPath, JSON.stringify({ shots: [{ ...baseShot, auto_trim: true, auto_trim_strategy: "action", auto_trim_search_in: 1, auto_trim_search_out: 8 }] }));
+    const options = { root, shotList: "input/shots/shot_list.json", output: "output", mode: "strict", timingPolicy: "voice", shortVisualPolicy: "freeze", skipProbe: true };
+    const valid = await validateProject(options);
+    assert.equal(valid.status, "success");
+    assert.equal(valid.shots[0].auto_trim_enabled, true);
+    assert.equal(valid.shots[0].auto_trim_strategy, "action");
+    assert.equal(valid.shots[0].auto_trim_search_in_ms, 1000);
+    assert.equal(valid.shots[0].auto_trim_search_out_ms, 8000);
+
+    await fsp.writeFile(shotListPath, JSON.stringify({ shots: [{ ...baseShot, auto_trim: true, visual_in: 2 }] }));
+    const manual = await validateProject(options);
+    assert.equal(manual.status, "success");
+    assert.equal(manual.shots[0].auto_trim_enabled, false);
+    assert.ok(manual.warnings.some((warning) => warning.code === "AUTO_TRIM_SKIPPED_MANUAL_RANGE"));
+
+    await fsp.writeFile(shotListPath, JSON.stringify({ shots: [{ ...baseShot, auto_trim: "yes", auto_trim_strategy: "fast", auto_trim_search_in: 5, auto_trim_search_out: 4 }] }));
+    const invalid = await validateProject(options);
+    assert.equal(invalid.status, "failed");
+    assert.ok(invalid.errors.some((error) => error.code === "INVALID_AUTO_TRIM"));
+    assert.ok(invalid.errors.some((error) => error.code === "INVALID_AUTO_TRIM_RANGE"));
   } finally {
     await fsp.rm(root, { recursive: true, force: true });
   }
@@ -447,7 +517,11 @@ test("rendering rejects unsupported Node runtimes with an actionable error", () 
 
 test("HyperFrames discovers workspace FFmpeg tools for Studio export", async () => {
   const root = await fsp.mkdtemp(path.join(os.tmpdir(), "video-compose-tools-"));
+  const previousFfmpeg = process.env.HYPERFRAMES_FFMPEG_PATH;
+  const previousFfprobe = process.env.HYPERFRAMES_FFPROBE_PATH;
   try {
+    delete process.env.HYPERFRAMES_FFMPEG_PATH;
+    delete process.env.HYPERFRAMES_FFPROBE_PATH;
     const binaryDirectory = path.join(root, ".tools", "ffmpeg", "ffmpeg-test", "bin");
     await fsp.mkdir(binaryDirectory, { recursive: true });
     const extension = process.platform === "win32" ? ".exe" : "";
@@ -464,6 +538,10 @@ test("HyperFrames discovers workspace FFmpeg tools for Studio export", async () 
     assert.equal(env.PRODUCER_LOW_MEMORY_MODE, "true");
     assert.equal(env.PRODUCER_MAX_CONCURRENT_RENDERS, "1");
   } finally {
+    if (previousFfmpeg === undefined) delete process.env.HYPERFRAMES_FFMPEG_PATH;
+    else process.env.HYPERFRAMES_FFMPEG_PATH = previousFfmpeg;
+    if (previousFfprobe === undefined) delete process.env.HYPERFRAMES_FFPROBE_PATH;
+    else process.env.HYPERFRAMES_FFPROBE_PATH = previousFfprobe;
     await fsp.rm(root, { recursive: true, force: true });
   }
 });

@@ -78,6 +78,10 @@ Each shot supports:
 | `visual_asset` | optional | Relative path; otherwise search supported extensions by ID |
 | `visual_in` | optional | Source-video in point in seconds; defaults to zero |
 | `visual_out` | optional | Source-video out point in seconds; must be after `visual_in` and within the source |
+| `auto_trim` | optional | Set true to select an in/out range automatically for an untrimmed video; default false |
+| `auto_trim_strategy` | optional | `balanced`, `action`, or `stable`; default `balanced` |
+| `auto_trim_search_in` | optional | Non-negative start of the automatic search range in seconds; default zero |
+| `auto_trim_search_out` | optional | End of the automatic search range in seconds; defaults to source duration |
 | `transition` | optional | `none`, `cut`, `fade`, `slide`, or `zoom`; default `cut` |
 | `transition_duration` | optional | Seconds; default `0.3`, zero for cuts |
 | `visual_fit` | optional | `cover` or `contain`; default `cover` |
@@ -218,7 +222,23 @@ Accept audio that FFmpeg can decode. Normalize intermediates to 48kHz stereo PCM
 
 Accept `.mp4`, `.mov`, `.mkv`, `.webm`, `.png`, `.jpg`, `.jpeg`, and `.webp`. Normalize visual intermediates to the target dimensions, constant frame rate, square pixels, H.264, and `yuv420p`.
 
-For long source videos, set `visual_in` and `visual_out` instead of manually creating a pre-trimmed file. Motion and scene-cut analysis use only that selected range. The selected range may be shorter than the shot under the normal freeze policy. A bounded `visual_out` range cannot be looped; extend the range or use freeze so the intended out point remains meaningful.
+For a known range in a long source video, set `visual_in` and `visual_out` instead of manually creating a pre-trimmed file. Motion and scene-cut analysis use only that selected range. The selected range may be shorter than the shot under the normal freeze policy. A bounded `visual_out` range cannot be looped; extend the range or use freeze so the intended out point remains meaningful.
+
+For an untrimmed source, opt in to deterministic candidate search:
+
+```json
+{
+  "visual_asset": "input/visual/interview_broll.mp4",
+  "auto_trim": true,
+  "auto_trim_strategy": "balanced",
+  "auto_trim_search_in": 12,
+  "auto_trim_search_out": 75
+}
+```
+
+The analyzer samples the search range at two frames per second and scores fixed-duration windows using exposure, contrast, strategy-specific motion, luma stability, sample coverage, and internal scene cuts. `action` favors purposeful motion, `stable` favors restrained movement, and `balanced` favors moderate motion. The selected range includes a 500ms outgoing-transition handle. Up to three non-overlapping candidates, their component metrics, and the selected confidence are written to `media_analysis.json` and `edit_plan.json`.
+
+Explicit `visual_in` or `visual_out` always takes precedence and produces `AUTO_TRIM_SKIPPED_MANUAL_RANGE`. Still images produce `AUTO_TRIM_SKIPPED_STILL_IMAGE`. Confidence below `0.55` produces `AUTO_TRIM_LOW_CONFIDENCE_REVIEW` and prevents a strict mature delivery until reviewed.
 
 Supply clean visual plates without burned-in subtitles when the project renders editable subtitles. Fade, slide, and zoom transitions overlap adjacent visuals, so text already embedded in both source clips will visibly double during the overlap. Remove upstream text, disable editable subtitles, or use a cut; the editor cannot reliably detect or erase arbitrary burned-in text.
 
@@ -265,11 +285,11 @@ Before recomposition, compare editable project files with `output/project/.compo
 
 - project pacing profile, dimensions, fps, visual segment count, and source shot count;
 - project-wide style, subtitle, transition easing, BGM, ducking, target loudness, and SFX decisions;
-- per-shot timing, recommended duration, source in/out points, source motion, internal scene cuts, source-audio signal/level/silence, rough cut alignment, beat distance, visual merge, transition, editable title, subtitle density, audio/SFX, style continuity, and review flags;
+- per-shot timing, recommended duration, source in/out points, automatic trim candidates and confidence, source exposure/contrast/stability/motion, internal scene cuts, source-audio signal/level/silence, rough cut alignment, beat distance, visual merge, transition, editable title, subtitle density, audio/SFX, style continuity, and review flags;
 - project review flags such as transition overuse, missing audio texture, or style continuity, plus shot-level flags for repeated visuals, repeated subtitles, beat misalignment, timing drift, and dense captions;
 - `editorial_score` and `maturity_level` so callers can distinguish a technical draft from a mature cut.
 
-`media_analysis.json` is generated before composition and remains available as a standalone report. It contains per-shot visual motion bands, internal scene-change timestamps, narration mean/peak level, crest factor, silence ratio, subtitle reading density, recommended varied durations, and project-level `editorial_actions`. Recommendations preserve the exact planned total duration. A normal speech clip with sentence pauses is not flagged as over-dynamic solely because silence lowers its whole-file average.
+`media_analysis.json` is generated before composition and remains available as a standalone report. It contains per-shot visual exposure, contrast, stability, motion bands, internal scene-change timestamps, automatic trim evidence, narration mean/peak level, crest factor, silence ratio, subtitle reading density, recommended varied durations, and project-level `editorial_actions`. Recommendations preserve the exact planned total duration. A normal speech clip with sentence pauses is not flagged as over-dynamic solely because silence lowers its whole-file average.
 
 `narration_report.json` records the requested voice, prosody, selected engine, generated/skipped shots, output paths, and probed duration/sample-rate/channel metadata. With `--force`, narration is generated and decoded successfully in a staging area before the previous file is replaced.
 
