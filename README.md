@@ -7,6 +7,8 @@
 - 按时间轴合并镜头、配音、字幕、BGM 与音效
 - 分析素材曝光、对比度、稳定性、运动强度、内部切点、音频信号、静音和字幕密度
 - 支持长素材 `visual_in` / `visual_out` 精确取段，以及可复核的自动候选选段
+- 提供 `none`、`natural`、`clean` 三种对白处理预设
+- 支持 BGM/SFX 边界淡化、可调侧链闪避和结构化混音报告
 - 生成中文神经配音，并在失败时安全保留原音频
 - 统一画面比例、色彩参数、字幕、标题与转场风格
 - 输出 MP4、WebM、MOV、GIF 或 PNG 序列
@@ -102,6 +104,30 @@ node "$skill\scripts\hyperframes.js" render --root $project --quality high --req
 
 `balanced` 偏向中等运动，`action` 偏向动作画面，`stable` 偏向稳定镜头。分析器按曝光、对比度、运动匹配、亮度稳定性、采样覆盖率和内部切点对窗口评分，将前三候选及置信度写入报告，并把最高分区间用于时间轴。显式填写 `visual_in` 或 `visual_out` 时，手工范围始终优先。低于 `0.55` 的自动选择必须人工复核，不能通过成熟交付门禁。
 
+## Audio v2
+
+在 `input/style/style_profile.json` 的 `audio` 中配置：
+
+```json
+{
+  "audio": {
+    "dialogue_profile": "natural",
+    "bgm_fade_in_ms": 500,
+    "bgm_fade_out_ms": 1200,
+    "sfx_fade_ms": 15,
+    "ducking": true,
+    "ducking_threshold": 0.03,
+    "ducking_ratio": 8,
+    "ducking_attack_ms": 20,
+    "ducking_release_ms": 350,
+    "target_lufs": -16,
+    "true_peak_db": -1.5
+  }
+}
+```
+
+`none` 保留原始对白，`natural` 做轻度高通、低通和压缩，`clean` 额外做 FFT 降噪与去齿音，适合有底噪的录音。已经处理过的神经配音通常使用 `none` 或 `natural`。实际应用的配置会写入 `output/report/audio_mix_report.json`。
+
 ## 核心报告
 
 一次完整运行会在项目的 `output/` 下生成：
@@ -109,6 +135,7 @@ node "$skill\scripts\hyperframes.js" render --root $project --quality high --req
 | 文件 | 用途 |
 | --- | --- |
 | `report/media_analysis.json` | 素材画质、运动、切点、自动选段、音频与节奏分析 |
+| `report/audio_mix_report.json` | 对白处理、BGM 闪避、淡化和响度目标 |
 | `project/edit_timeline.json` | 最终渲染时间轴 |
 | `project/edit_plan.json` | 编辑决策、问题列表、成熟度与评分 |
 | `report/narration_report.json` | 配音引擎、声音参数和媒体探测结果 |
@@ -123,14 +150,14 @@ node "$skill\scripts\hyperframes.js" render --root $project --quality high --req
 node --test .\video-editing-compose\tests\*.test.js
 ```
 
-默认测试结果：55 项通过，0 项失败，1 项真实 HyperFrames 多格式集成测试按设计跳过。启用完整集成测试：
+默认测试结果：56 项通过，0 项失败，1 项真实 HyperFrames 多格式集成测试按设计跳过。启用完整集成测试：
 
 ```powershell
 $env:RUN_VIDEO_INTEGRATION = "1"
 node --test .\video-editing-compose\tests\integration.test.js
 ```
 
-本次发布已启用完整集成套件并通过全部 56 项。集成测试需要 Node.js 22、FFmpeg、ffprobe、HyperFrames 运行依赖和可用的本地预览端口。
+本次发布已启用完整集成套件并通过全部 57 项。集成测试需要 Node.js 22、FFmpeg、ffprobe、HyperFrames 运行依赖和可用的本地预览端口。
 
 ## 当前边界
 

@@ -82,7 +82,7 @@ test("three-shot HyperFrames preview and render pipeline", { skip: !enabled || !
     run("ffmpeg", ["-y", "-f", "lavfi", "-i", `sine=frequency=180:sample_rate=44100:duration=${cursor}`, "-c:a", "libmp3lame", "-b:a", "128k", path.join(root, "input", "audio", "bgm.mp3")], root);
     run("ffmpeg", ["-y", "-f", "lavfi", "-i", "sine=frequency=1200:sample_rate=44100:duration=0.25", "-c:a", "libmp3lame", "-b:a", "128k", path.join(root, "input", "audio", "shot_002_sfx.mp3")], root);
     await Promise.all([
-      fsp.writeFile(path.join(root, "input", "style", "style_profile.json"), JSON.stringify({ visual: { saturation: 0.9, contrast: 1.05 }, subtitle: { font_family: "Arial", color: "#FFFFFF" }, audio: { bgm: "input/audio/bgm.mp3", bgm_volume: 0.08, target_lufs: -16 } }, null, 2)),
+      fsp.writeFile(path.join(root, "input", "style", "style_profile.json"), JSON.stringify({ visual: { saturation: 0.9, contrast: 1.05 }, subtitle: { font_family: "Arial", color: "#FFFFFF" }, audio: { bgm: "input/audio/bgm.mp3", bgm_volume: 0.08, bgm_fade_in_ms: 250, bgm_fade_out_ms: 400, sfx_fade_ms: 15, dialogue_profile: "clean", ducking_threshold: 0.025, ducking_ratio: 6, ducking_attack_ms: 15, ducking_release_ms: 300, target_lufs: -16 } }, null, 2)),
       fsp.writeFile(path.join(root, "input", "shots", "shot_list.json"), JSON.stringify({ schema_version: "1.0", settings: { width: 360, height: 640, fps: 30, preview: { enabled: true, max_dimension: 320, fps: 24 }, style_profile: "input/style/style_profile.json" }, shots }, null, 2)),
     ]);
 
@@ -121,6 +121,10 @@ test("three-shot HyperFrames preview and render pipeline", { skip: !enabled || !
     const editPlan = JSON.parse(await fsp.readFile(path.join(root, "output", "project", "edit_plan.json"), "utf8"));
     assert.equal(editPlan.project.source_shot_count, 3);
     assert.equal(editPlan.audio_decision.background_music, "input/audio/bgm.mp3");
+    assert.equal(editPlan.audio_decision.dialogue_profile, "clean");
+    assert.equal(editPlan.audio_decision.background_music_fade_in_ms, 250);
+    assert.equal(editPlan.audio_decision.ducking, true);
+    assert.equal(editPlan.audio_decision.ducking_parameters.ratio, 6);
     assert.equal(editPlan.audio_decision.sound_effect_count, 1);
     assert.equal(editPlan.shot_decisions[0].source_analysis.visual.motion_band, "very_low");
     assert.equal(editPlan.shot_decisions[1].audio_decision.sfx_source, "input/audio/shot_002_sfx.mp3");
@@ -128,6 +132,14 @@ test("three-shot HyperFrames preview and render pipeline", { skip: !enabled || !
     assert.equal(editPlan.shot_decisions[0].visual_decision.source_out_ms, 1400);
     assert.equal(editPlan.shot_decisions[0].title_decision.enabled, true);
     assert.equal(await fsp.stat(path.join(root, "output", "project", ".compose-manifest.json")).then(() => true), true);
+    const audioMixReport = JSON.parse(await fsp.readFile(path.join(root, "output", "report", "audio_mix_report.json"), "utf8"));
+    assert.equal(audioMixReport.dialogue_profile, "clean");
+    assert.ok(audioMixReport.dialogue_filters.some((filter) => filter.startsWith("afftdn=")));
+    assert.equal(audioMixReport.background_music.fade_in_ms, 250);
+    assert.equal(audioMixReport.background_music.fade_out_ms, 400);
+    assert.equal(audioMixReport.background_music.ducking_ratio, 6);
+    assert.equal(audioMixReport.sfx_fade_ms, 15);
+    assert.equal(audioMixReport.sound_effects[0].applied_fade_ms, 15);
 
     const rerunOutput = run(process.execPath, [path.join(skillRoot, "scripts", "hyperframes.js"), "check", "--root", root, "--encoder", "libx264", "--json"], root, 180000);
     assert.equal(JSON.parse(rerunOutput).status, "success");

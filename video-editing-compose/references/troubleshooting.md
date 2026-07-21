@@ -70,7 +70,15 @@ Read `edit_timeline.json`, not the upstream timestamps. The compiler preserves s
 
 ### BGM does not duck under narration
 
-Confirm `style.audio.ducking` is true and narration clips contain audible signal. Inspect `output/project/assets/audio/master_mix.wav`; the master is created only when BGM or shot sound effects are configured.
+Confirm `style.audio.ducking` is true and narration clips contain audible signal. Inspect `output/project/assets/audio/master_mix.wav` and `output/report/audio_mix_report.json`. Lower `ducking_threshold`, raise `ducking_ratio`, shorten `ducking_attack_ms`, or lengthen `ducking_release_ms` in small steps; extreme values make music pump audibly.
+
+### Processed dialogue sounds metallic or dull
+
+Change `dialogue_profile` from `clean` to `natural` or `none`. `clean` intentionally applies FFT denoise and de-essing and is only appropriate for noisy recordings. Neural or already-mastered narration usually needs `none` or `natural`.
+
+### Music or effects start or end abruptly
+
+Set `bgm_fade_in_ms`, `bgm_fade_out_ms`, and `sfx_fade_ms` in the style profile. Read the effective clamped values in `audio_mix_report.json`; a requested fade cannot exceed half of the affected clip.
 
 ### Subtitle is missing or clipped
 

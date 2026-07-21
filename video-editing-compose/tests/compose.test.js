@@ -6,7 +6,7 @@ const os = require("node:os");
 const path = require("node:path");
 const fsp = require("node:fs/promises");
 const crypto = require("node:crypto");
-const { applyPreviewProxyMarkup, assertGeneratedProjectUnmodified, buildEditPlan, ceilFrameMs, compileTimeline, compositionHtml, indexHtml, previewDimensions, refreshComposeManifest, roundFrameMs, writeComposeManifest } = require("../scripts/compose.js");
+const { applyPreviewProxyMarkup, assertGeneratedProjectUnmodified, buildBackgroundMusicFilter, buildEditPlan, buildSoundEffectFilter, ceilFrameMs, compileTimeline, compositionHtml, dialogueFilterChain, indexHtml, previewDimensions, refreshComposeManifest, roundFrameMs, writeComposeManifest } = require("../scripts/compose.js");
 const { assertCompatibleNodeRuntime, assertEditorialMature, assertProjectUnmodified, buildDeliveryReport, canonicalProjectContent, changedProjectFiles, hyperframesArgs, hyperframesEnv, isExpectedBlackFade, parseArgs: parseHyperframesArgs, parseFreezeIntervals, parseHyperframesCheckOutput, resolveMediaExecutable, resolvePreviewBrowserGpuMode, strictDeliveryGateFailed } = require("../scripts/hyperframes.js");
 const { ComposeError, isImageAsset, normalizeRoughCut, normalizeStyle, resolveInsideRoot, validateProject } = require("../scripts/validate.js");
 
@@ -308,7 +308,7 @@ test("still image assets are not treated as short videos", () => {
 });
 
 test("style profiles clamp unsafe values and preserve valid presentation choices", () => {
-  const style = normalizeStyle({ visual: { saturation: 9 }, subtitle: { color: "#f0f0f0", font_family: "Noto Sans CJK SC" }, title: { accent_color: "#ffcc00", title_size_ratio: 0.2 }, audio: { target_lufs: -16, require_texture: true } });
+  const style = normalizeStyle({ visual: { saturation: 9 }, subtitle: { color: "#f0f0f0", font_family: "Noto Sans CJK SC" }, title: { accent_color: "#ffcc00", title_size_ratio: 0.2 }, audio: { target_lufs: -16, require_texture: true, dialogue_profile: "clean", bgm_fade_in_ms: 12000, bgm_fade_out_ms: 900, sfx_fade_ms: 15, ducking_threshold: 0, ducking_ratio: 30, ducking_attack_ms: 0, ducking_release_ms: 4000 } });
   assert.equal(style.visual.saturation, 3);
   assert.equal(style.subtitle.color, "#f0f0f0");
   assert.equal(style.subtitle.font_family, "Noto Sans CJK SC");
@@ -316,6 +316,46 @@ test("style profiles clamp unsafe values and preserve valid presentation choices
   assert.equal(style.title.title_size_ratio, 0.1);
   assert.equal(style.audio.target_lufs, -16);
   assert.equal(style.audio.require_texture, true);
+  assert.equal(style.audio.dialogue_profile, "clean");
+  assert.equal(style.audio.bgm_fade_in_ms, 10000);
+  assert.equal(style.audio.bgm_fade_out_ms, 900);
+  assert.equal(style.audio.sfx_fade_ms, 15);
+  assert.equal(style.audio.ducking_threshold, 0.001);
+  assert.equal(style.audio.ducking_ratio, 20);
+  assert.equal(style.audio.ducking_attack_ms, 1);
+  assert.equal(style.audio.ducking_release_ms, 3000);
+  assert.equal(normalizeStyle({ audio: { dialogue_profile: "extreme" } }).audio.dialogue_profile, "none");
+});
+
+test("audio v2 profiles produce bounded FFmpeg filter chains", () => {
+  assert.deepEqual(dialogueFilterChain({ dialogue_profile: "none" }), []);
+  assert.deepEqual(dialogueFilterChain({ dialogue_profile: "natural" }), [
+    "highpass=f=65",
+    "lowpass=f=17000",
+    "acompressor=threshold=0.125:ratio=2:attack=20:release=220:makeup=1.05:knee=3",
+  ]);
+  const clean = dialogueFilterChain({ dialogue_profile: "clean" });
+  assert.ok(clean.some((filter) => filter.startsWith("afftdn=")));
+  assert.ok(clean.some((filter) => filter.startsWith("deesser=")));
+  assert.ok(clean.some((filter) => filter.startsWith("acompressor=")));
+
+  const settings = {
+    audio_sample_rate: 48000,
+    style: { audio: normalizeStyle({ audio: { bgm_volume: 0.12, bgm_fade_in_ms: 500, bgm_fade_out_ms: 1200, sfx_fade_ms: 15 } }).audio },
+  };
+  const bgm = buildBackgroundMusicFilter(2, "10.000", settings);
+  assert.match(bgm, /^\[2:a\]aresample=48000/);
+  assert.match(bgm, /volume=0\.12/);
+  assert.match(bgm, /afade=t=in:st=0:d=0\.500/);
+  assert.match(bgm, /afade=t=out:st=8\.800:d=1\.200/);
+  assert.match(bgm, /asetpts=PTS-STARTPTS\[bgm\]$/);
+  assert.doesNotMatch(bgm, /,\[bgm\]/);
+
+  const sfx = buildSoundEffectFilter(3, { duration_ms: 500, volume: 0.4, start_ms: 1200 }, settings, "sfx0");
+  assert.match(sfx, /^\[3:a\]aresample=48000/);
+  assert.match(sfx, /afade=t=in:st=0:d=0\.015/);
+  assert.match(sfx, /afade=t=out:st=0\.485:d=0\.015/);
+  assert.match(sfx, /adelay=1200:all=1\[sfx0\]$/);
 });
 
 test("generated index keeps media in the root and out of shot sub-compositions", () => {

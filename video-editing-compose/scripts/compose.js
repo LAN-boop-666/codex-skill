@@ -198,10 +198,11 @@ function compileTimeline(report) {
   }).filter((effect) => effect.duration_ms > 0);
 
   const backgroundMusic = report.background_music && !report.background_music.missing ? {
-    source: report.background_music.source,
-    source_absolute: report.background_music.absolute,
-    duration_ms: cursor,
-    volume: report.settings.style.audio.bgm_volume,
+      source: report.background_music.source,
+      source_absolute: report.background_music.absolute,
+      duration_ms: cursor,
+      source_duration_ms: report.background_music.probe?.duration_s ? Math.round(report.background_music.probe.duration_s * 1000) : null,
+      volume: report.settings.style.audio.bgm_volume,
   } : null;
 
   return {
@@ -466,10 +467,21 @@ function buildEditPlan(timeline) {
     },
     audio_decision: {
       master_mix: timeline.master_audio?.normalized_audio || null,
+      audio_mix_report: timeline.master_audio?.audio_mix_report || null,
+      dialogue_profile: timeline.settings.style.audio.dialogue_profile,
       background_music: timeline.background_music?.source || null,
+      background_music_fade_in_ms: timeline.settings.style.audio.bgm_fade_in_ms,
+      background_music_fade_out_ms: timeline.settings.style.audio.bgm_fade_out_ms,
       ducking: timeline.settings.style.audio.ducking,
+      ducking_parameters: {
+        threshold: timeline.settings.style.audio.ducking_threshold,
+        ratio: timeline.settings.style.audio.ducking_ratio,
+        attack_ms: timeline.settings.style.audio.ducking_attack_ms,
+        release_ms: timeline.settings.style.audio.ducking_release_ms,
+      },
       target_lufs: timeline.settings.style.audio.target_lufs,
       sound_effect_count: timeline.sound_effects.length,
+      sound_effect_fade_ms: timeline.settings.style.audio.sfx_fade_ms,
     },
     shot_decisions: shotDecisions,
     editorial_actions: timeline.media_analysis?.editorial_actions || [],
@@ -805,6 +817,7 @@ async function normalizeAudio(clip, shot, timeline, projectRoot, options) {
     sample_rate: timeline.settings.audio_sample_rate,
     fade_ms: timeline.settings.audio_fade_ms,
     outro_fade_ms: clip.final_clip ? timeline.settings.outro_fade_ms : timeline.settings.audio_fade_ms,
+    dialogue_profile: timeline.settings.style.audio.dialogue_profile,
   };
   const digest = await assetDigest(clip.placeholder ? null : clip.source_absolute, descriptor);
   if (await isCacheHit(outputPath, metaPath, digest, options.force)) {
@@ -821,7 +834,15 @@ async function normalizeAudio(clip, shot, timeline, projectRoot, options) {
   if (clip.placeholder) args.push("-f", "lavfi", "-i", `anullsrc=r=${timeline.settings.audio_sample_rate}:cl=stereo`);
   else args.push("-i", clip.source_absolute);
   const fadeOutStart = Math.max(0, seconds - fadeOut);
-  const filter = `aresample=${timeline.settings.audio_sample_rate},aformat=sample_fmts=fltp:channel_layouts=stereo,afade=t=in:st=0:d=${fadeIn.toFixed(3)},afade=t=out:st=${fadeOutStart.toFixed(3)}:d=${fadeOut.toFixed(3)},apad=whole_dur=${seconds.toFixed(3)},atrim=0:${seconds.toFixed(3)}`;
+  const filter = [
+    `aresample=${timeline.settings.audio_sample_rate}`,
+    "aformat=sample_fmts=fltp:channel_layouts=stereo",
+    ...dialogueFilterChain(timeline.settings.style.audio),
+    `afade=t=in:st=0:d=${fadeIn.toFixed(3)}`,
+    `afade=t=out:st=${fadeOutStart.toFixed(3)}:d=${fadeOut.toFixed(3)}`,
+    `apad=whole_dur=${seconds.toFixed(3)}`,
+    `atrim=0:${seconds.toFixed(3)}`,
+  ].join(",");
   args.push("-af", filter, "-t", seconds.toFixed(3), "-c:a", "pcm_s16le", "-ar", String(timeline.settings.audio_sample_rate), "-ac", "2", outputPath);
   await runFfmpeg(args, "normalize", clip.shot_id);
   clip.normalized_audio = toPosix(path.relative(projectRoot, outputPath));
@@ -852,10 +873,11 @@ async function buildMasterAudio(timeline, projectRoot) {
   if (timeline.background_music) {
     args.push("-stream_loop", "-1", "-i", timeline.background_music.source_absolute);
     const duration = (timeline.total_duration_ms / 1000).toFixed(3);
-    filters.push(`[${inputIndex}:a]aresample=${timeline.settings.audio_sample_rate},aformat=sample_fmts=fltp:channel_layouts=stereo,volume=${timeline.background_music.volume},atrim=0:${duration}[bgm]`);
+    filters.push(buildBackgroundMusicFilter(inputIndex, duration, timeline.settings));
     if (timeline.settings.style.audio.ducking) {
       filters.push("[narration]asplit=2[narration_out][sidechain]");
-      filters.push("[bgm][sidechain]sidechaincompress=threshold=0.03:ratio=8:attack=20:release=350[bgm_ducked]");
+      const audioStyle = timeline.settings.style.audio;
+      filters.push(`[bgm][sidechain]sidechaincompress=threshold=${audioStyle.ducking_threshold}:ratio=${audioStyle.ducking_ratio}:attack=${audioStyle.ducking_attack_ms}:release=${audioStyle.ducking_release_ms}[bgm_ducked]`);
       mixLabels.push("[narration_out]", "[bgm_ducked]");
     } else {
       mixLabels.push("[narration]", "[bgm]");
@@ -869,7 +891,7 @@ async function buildMasterAudio(timeline, projectRoot) {
     const effect = timeline.sound_effects[index];
     args.push("-i", effect.source_absolute);
     const label = `sfx${index}`;
-    filters.push(`[${inputIndex}:a]aresample=${timeline.settings.audio_sample_rate},aformat=sample_fmts=fltp:channel_layouts=stereo,atrim=0:${(effect.duration_ms / 1000).toFixed(3)},volume=${effect.volume},adelay=${effect.start_ms}:all=1[${label}]`);
+    filters.push(buildSoundEffectFilter(inputIndex, effect, timeline.settings, label));
     mixLabels.push(`[${label}]`);
     inputIndex += 1;
   }
@@ -879,6 +901,42 @@ async function buildMasterAudio(timeline, projectRoot) {
   filters.push(`${mixLabels.join("")}amix=inputs=${mixLabels.length}:duration=longest:normalize=0,alimiter=limit=0.95,loudnorm=I=${audioStyle.target_lufs}:TP=${audioStyle.true_peak_db}:LRA=8,aresample=${timeline.settings.audio_sample_rate},asetpts=PTS-STARTPTS,apad=whole_len=${totalSamples},atrim=end_sample=${totalSamples}[master]`);
   args.push("-filter_complex", filters.join(";"), "-map", "[master]", "-c:a", "pcm_s16le", "-ar", String(timeline.settings.audio_sample_rate), "-ac", "2", outputPath);
   await runFfmpeg(args, "audio_mix", "master");
+  const audioMixReport = {
+    schema_version: SCHEMA_VERSION,
+    generated_at: new Date().toISOString(),
+    duration_ms: timeline.total_duration_ms,
+    dialogue_profile: timeline.settings.style.audio.dialogue_profile,
+    dialogue_filters: dialogueFilterChain(timeline.settings.style.audio),
+    dialogue_clip_count: timeline.audio_clips.length,
+    background_music: timeline.background_music ? {
+      source: timeline.background_music.source,
+      source_duration_ms: timeline.background_music.source_duration_ms,
+      looped: Number.isFinite(timeline.background_music.source_duration_ms) && timeline.background_music.source_duration_ms < timeline.total_duration_ms,
+      volume: timeline.background_music.volume,
+      fade_in_ms: Math.min(timeline.settings.style.audio.bgm_fade_in_ms, Math.floor(timeline.total_duration_ms / 2)),
+      fade_out_ms: Math.min(timeline.settings.style.audio.bgm_fade_out_ms, Math.floor(timeline.total_duration_ms / 2)),
+      ducking: timeline.settings.style.audio.ducking,
+      ducking_threshold: timeline.settings.style.audio.ducking_threshold,
+      ducking_ratio: timeline.settings.style.audio.ducking_ratio,
+      ducking_attack_ms: timeline.settings.style.audio.ducking_attack_ms,
+      ducking_release_ms: timeline.settings.style.audio.ducking_release_ms,
+    } : null,
+    sound_effect_count: timeline.sound_effects.length,
+    sfx_fade_ms: timeline.settings.style.audio.sfx_fade_ms,
+    sound_effects: timeline.sound_effects.map((effect) => ({
+      shot_id: effect.shot_id,
+      source: effect.source,
+      start_ms: effect.start_ms,
+      duration_ms: effect.duration_ms,
+      volume: effect.volume,
+      applied_fade_ms: Math.min(timeline.settings.style.audio.sfx_fade_ms, Math.floor(effect.duration_ms / 2)),
+    })),
+    target_lufs: timeline.settings.style.audio.target_lufs,
+    true_peak_db: timeline.settings.style.audio.true_peak_db,
+  };
+  const audioMixReportPath = path.join(projectRoot, "..", "report", "audio_mix_report.json");
+  await fsp.mkdir(path.dirname(audioMixReportPath), { recursive: true });
+  await fsp.writeFile(audioMixReportPath, `${JSON.stringify(audioMixReport, null, 2)}\n`, "utf8");
   timeline.master_audio = {
     normalized_audio: toPosix(path.relative(projectRoot, outputPath)),
     duration_ms: timeline.total_duration_ms,
@@ -886,8 +944,63 @@ async function buildMasterAudio(timeline, projectRoot) {
     background_music: timeline.background_music?.source || null,
     sound_effect_count: timeline.sound_effects.length,
     target_lufs: audioStyle.target_lufs,
+    audio_mix_report: toPosix(path.relative(path.resolve(projectRoot, "..", ".."), audioMixReportPath)),
   };
   return timeline.master_audio;
+}
+
+function dialogueFilterChain(audioStyle = {}) {
+  const profile = audioStyle.dialogue_profile || "none";
+  if (profile === "natural") {
+    return [
+      "highpass=f=65",
+      "lowpass=f=17000",
+      "acompressor=threshold=0.125:ratio=2:attack=20:release=220:makeup=1.05:knee=3",
+    ];
+  }
+  if (profile === "clean") {
+    return [
+      "highpass=f=80",
+      "lowpass=f=15500",
+      "afftdn=nr=8:nf=-45:tn=1:gs=8",
+      "deesser=i=0.25:m=0.35:f=0.5",
+      "acompressor=threshold=0.1:ratio=2.5:attack=12:release=180:makeup=1.1:knee=3",
+    ];
+  }
+  return [];
+}
+
+function buildBackgroundMusicFilter(inputIndex, duration, settings) {
+  const audioStyle = settings.style.audio;
+  const fadeIn = Math.min(audioStyle.bgm_fade_in_ms / 1000, Number(duration) / 2);
+  const fadeOut = Math.min(audioStyle.bgm_fade_out_ms / 1000, Number(duration) / 2);
+  const fadeOutStart = Math.max(0, Number(duration) - fadeOut);
+  return [
+    `[${inputIndex}:a]aresample=${settings.audio_sample_rate}`,
+    "aformat=sample_fmts=fltp:channel_layouts=stereo",
+    `volume=${audioStyle.bgm_volume}`,
+    `atrim=0:${Number(duration).toFixed(3)}`,
+    ...(fadeIn > 0 ? [`afade=t=in:st=0:d=${fadeIn.toFixed(3)}`] : []),
+    ...(fadeOut > 0 ? [`afade=t=out:st=${fadeOutStart.toFixed(3)}:d=${fadeOut.toFixed(3)}`] : []),
+    "asetpts=PTS-STARTPTS",
+    "[bgm]",
+  ].join(",").replace(",[bgm]", "[bgm]");
+}
+
+function buildSoundEffectFilter(inputIndex, effect, settings, label) {
+  const audioStyle = settings.style.audio;
+  const seconds = Number(effect.duration_ms) / 1000;
+  const fade = Math.min(audioStyle.sfx_fade_ms / 1000, seconds / 2);
+  const fadeOutStart = Math.max(0, seconds - fade);
+  return [
+    `[${inputIndex}:a]aresample=${settings.audio_sample_rate}`,
+    "aformat=sample_fmts=fltp:channel_layouts=stereo",
+    `atrim=0:${seconds.toFixed(3)}`,
+    `volume=${effect.volume}`,
+    ...(fade > 0 ? [`afade=t=in:st=0:d=${fade.toFixed(3)}`, `afade=t=out:st=${fadeOutStart.toFixed(3)}:d=${fade.toFixed(3)}`] : []),
+    `adelay=${effect.start_ms}:all=1`,
+    `[${label}]`,
+  ].join(",").replace(`,[${label}]`, `[${label}]`);
 }
 
 function escapeHtml(value) {
@@ -1325,6 +1438,9 @@ module.exports = {
   previewDimensions,
   applyPreviewProxyMarkup,
   buildEditPlan,
+  buildBackgroundMusicFilter,
+  buildSoundEffectFilter,
+  dialogueFilterChain,
   refreshComposeManifest,
   roundFrameMs,
   writeComposeManifest,

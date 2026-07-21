@@ -32,6 +32,7 @@ output/
   report/media_analysis.json
   report/media_analysis.md
   report/narration_report.json
+  report/audio_mix_report.json
   report/validate_report.md
   report/qc_report.md
   report/qc_report.json
@@ -182,8 +183,16 @@ Use `input/style/style_profile.json` to apply one finalization policy to the pro
   "audio": {
     "bgm": "input/audio/bgm.mp3",
     "bgm_volume": 0.18,
+    "bgm_fade_in_ms": 500,
+    "bgm_fade_out_ms": 1200,
     "sfx_volume": 0.7,
+    "sfx_fade_ms": 15,
     "ducking": true,
+    "ducking_threshold": 0.03,
+    "ducking_ratio": 8,
+    "ducking_attack_ms": 20,
+    "ducking_release_ms": 350,
+    "dialogue_profile": "natural",
     "require_texture": false,
     "target_lufs": -16,
     "true_peak_db": -1.5
@@ -195,6 +204,10 @@ Use `input/style/style_profile.json` to apply one finalization policy to the pro
 ```
 
 The visual controls apply the same bounded FFmpeg grade to every normalized shot. They improve technical consistency but do not replace upstream character or scene generation. When BGM or SFX is configured, the compiler writes `assets/audio/master_mix.wav` and the HyperFrames project uses that synchronized master track. Narration-only edits are valid by default; set `audio.require_texture: true` only when the selected format or style requires BGM or SFX.
+
+Audio v2 remains backward-compatible: `dialogue_profile` defaults to `none`, and BGM/SFX fade durations default to zero. Use `natural` for a conservative 65Hz high-pass, 17kHz low-pass, and mild compression. Use `clean` only for noisy speech; it adds FFT denoise, de-essing, a narrower voice band, and stronger compression. Do not apply `clean` to already-mastered narration without listening for metallic artifacts. BGM fade values are clamped to half the timeline at mix time, SFX fades are clamped to half each effect, and ducking values stay inside FFmpeg's valid sidechain-compressor ranges.
+
+`audio_mix_report.json` records the selected dialogue profile, dialogue clip count, BGM source duration, volume, fades, ducking parameters, SFX count and fades, loudness target, and true-peak target. Use it to audit the chain actually applied to the master mix.
 
 Title controls apply to `overlay_title` and `overlay_kicker` without changing subtitle typography. The editor flags a title repeated inside the subtitle as `TITLE_SUBTITLE_REPETITION_REVIEW`; keep the title thematic and the subtitle faithful to spoken narration.
 
@@ -284,7 +297,7 @@ Before recomposition, compare editable project files with `output/project/.compo
 `edit_plan.json` contains the editorial decision layer derived from the final timeline:
 
 - project pacing profile, dimensions, fps, visual segment count, and source shot count;
-- project-wide style, subtitle, transition easing, BGM, ducking, target loudness, and SFX decisions;
+- project-wide style, subtitle, transition easing, dialogue profile, BGM fades, ducking parameters, target loudness, and SFX decisions;
 - per-shot timing, recommended duration, source in/out points, automatic trim candidates and confidence, source exposure/contrast/stability/motion, internal scene cuts, source-audio signal/level/silence, rough cut alignment, beat distance, visual merge, transition, editable title, subtitle density, audio/SFX, style continuity, and review flags;
 - project review flags such as transition overuse, missing audio texture, or style continuity, plus shot-level flags for repeated visuals, repeated subtitles, beat misalignment, timing drift, and dense captions;
 - `editorial_score` and `maturity_level` so callers can distinguish a technical draft from a mature cut.
