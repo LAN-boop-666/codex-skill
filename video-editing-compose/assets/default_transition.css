@@ -1,0 +1,67 @@
+:root {
+  --hf-transition-ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+.hf-media {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transform-origin: 50% 50%;
+}
+
+.hf-fit-contain {
+  object-fit: contain;
+  background: #000;
+}
+
+@keyframes hf-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes hf-slide-in {
+  from { opacity: 0; transform: translate3d(8%, 0, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+
+@keyframes hf-zoom-in {
+  from { opacity: 0; transform: scale(1.08); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+@keyframes hf-fade-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+.hf-transition-fade {
+  will-change: opacity;
+  animation-name: hf-fade-in;
+  animation-timing-function: linear;
+  animation-fill-mode: both;
+}
+
+.hf-transition-slide {
+  will-change: opacity, transform;
+  animation-name: hf-slide-in;
+  animation-timing-function: var(--hf-transition-ease);
+  animation-fill-mode: both;
+}
+
+.hf-transition-zoom {
+  will-change: opacity, transform;
+  animation-name: hf-zoom-in;
+  animation-timing-function: var(--hf-transition-ease);
+  animation-fill-mode: both;
+}
+
+.hf-final-shot {
+  will-change: opacity, transform;
+  animation-name: var(--hf-entry-animation, none), hf-fade-out;
+  animation-duration: var(--hf-entry-duration, 0s), var(--hf-outro-duration, 1s);
+  animation-delay: var(--hf-entry-delay, 0s), var(--hf-outro-delay, 0s);
+  animation-timing-function: var(--hf-transition-ease), linear;
+  animation-fill-mode: both, forwards;
+}

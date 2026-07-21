@@ -1,0 +1,4 @@
+interface:
+  display_name: "Video Editing Compose"
+  short_description: "Refine, quality-check, and gate final videos"
+  default_prompt: "Use $video-editing-compose to generate or refine narration, select in/out ranges from long source footage, analyze source motion and audio, add editable titles and subtitles, refine an optional rough cut, and assemble a style-consistent video with actionable pacing recommendations, editorial maturity, technical QC, and a final delivery report."

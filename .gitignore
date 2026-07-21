@@ -1,0 +1,13 @@
+# Local tools and caches
+.tools/
+.cache/
+node_modules/
+
+# Generated test and render artifacts
+video-editing-compose/tests/.runs/
+output/
+
+# OS and editor files
+.DS_Store
+Thumbs.db
+*.log
